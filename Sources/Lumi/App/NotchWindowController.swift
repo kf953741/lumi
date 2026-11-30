@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// Mouse tracking container for the Dynamic Notch Island: handles gentle hover-to-expand,
@@ -57,12 +58,18 @@ final class NotchLookModel: ObservableObject {
 }
 
 @MainActor
-final class NotchWindowController: ObservableObject {
-    @Published var isExpanded: Bool = false
+final class NotchWindowController: NSObject, ObservableObject {
+    @Published private(set) var isExpanded: Bool = false
     @Published var hasHardwareNotch: Bool = false
     @Published var notchWidth: CGFloat = 185
     @Published var notchHeight: CGFloat = 32
     let lookModel = NotchLookModel()
+    private let animationClock = AnimationFrameClock()
+    private var animationVisibility = NotchAnimationVisibility()
+    private var visibilityObservers: Set<AnyCancellable> = []
+
+    private static let screenDidLock = Notification.Name("com.apple.screenIsLocked")
+    private static let screenDidUnlock = Notification.Name("com.apple.screenIsUnlocked")
 
     private var panel: NotchOverlayPanel!
     private var containerView: NotchTrackingHostView!
@@ -83,8 +90,14 @@ final class NotchWindowController: ObservableObject {
         self.store = store
         self.onPopOutFloating = onPopOutFloating
         self.onOpenSettings = onOpenSettings
+        super.init()
         setupPanel()
+        observeAnimationVisibility()
         recomputeScreenGeometry(animated: false)
+    }
+
+    deinit {
+        DistributedNotificationCenter.default().removeObserver(self)
     }
 
     func show() {
@@ -93,9 +106,13 @@ final class NotchWindowController: ObservableObject {
         }
         recomputeScreenGeometry(animated: false)
         panel.orderFrontRegardless()
+        animationVisibility.isShown = true
+        updateAnimationClock()
     }
 
     func hide() {
+        animationVisibility.isShown = false
+        updateAnimationClock()
         hoverOpenWork?.cancel()
         hoverCloseWork?.cancel()
         isExpanded = false
@@ -103,6 +120,67 @@ final class NotchWindowController: ObservableObject {
         panel.orderOut(nil)
         hostingView?.removeFromSuperview()
         hostingView = nil
+    }
+
+    func updateAnimationClock() {
+        animationVisibility.isUnoccluded = panel.occlusionState.contains(.visible)
+        guard animationVisibility.allowsAnimation else {
+            animationClock.update(rates: [])
+            return
+        }
+        let cadence = BoardAnimationCadence(
+            mood: store.mascotMood,
+            isExpanded: isExpanded,
+            runningCount: store.totalRunningCount,
+            needsInputCount: store.totalNeedsInputCount
+        )
+        animationClock.update(rates: cadence.rates)
+    }
+
+    private func observeAnimationVisibility() {
+        let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+        animationVisibility.isSessionActive = session?[kCGSessionOnConsoleKey] as? Bool ?? true
+        animationVisibility.isScreenLocked = session?["CGSSessionScreenIsLocked"] as? Bool ?? false
+        animationVisibility.isScreenAwake = CGDisplayIsAsleep(CGMainDisplayID()) == 0
+
+        let workspace = NSWorkspace.shared.notificationCenter
+        let changes: [(Notification.Name, WritableKeyPath<NotchAnimationVisibility, Bool>, Bool)] = [
+            (NSWorkspace.screensDidSleepNotification, \.isScreenAwake, false),
+            (NSWorkspace.screensDidWakeNotification, \.isScreenAwake, true),
+            (NSWorkspace.sessionDidResignActiveNotification, \.isSessionActive, false),
+            (NSWorkspace.sessionDidBecomeActiveNotification, \.isSessionActive, true)
+        ]
+        for (name, flag, value) in changes {
+            workspace.publisher(for: name)
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in
+                    guard let self else { return }
+                    self.animationVisibility[keyPath: flag] = value
+                    self.updateAnimationClock()
+                }
+                .store(in: &visibilityObservers)
+        }
+
+        NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification, object: panel)
+            .sink { [weak self] _ in self?.updateAnimationClock() }
+            .store(in: &visibilityObservers)
+
+        // Locking the current console session can leave NSWorkspace's session-active state unchanged.
+        let distributed = DistributedNotificationCenter.default()
+        for name in [Self.screenDidLock, Self.screenDidUnlock] {
+            distributed.addObserver(
+                self,
+                selector: #selector(screenLockChanged(_:)),
+                name: name,
+                object: nil,
+                suspensionBehavior: .deliverImmediately
+            )
+        }
+    }
+
+    @objc private func screenLockChanged(_ notification: Notification) {
+        animationVisibility.isScreenLocked = notification.name == Self.screenDidLock
+        updateAnimationClock()
     }
 
     func toggleExpanded(activateForKeyboard: Bool = false) {
@@ -248,7 +326,9 @@ final class NotchWindowController: ObservableObject {
             onPopOutFloating: { [weak self] in self?.onPopOutFloating() },
             onOpenSettings: { [weak self] in self?.onOpenSettings() }
         )
-        let hosting = NSHostingView(rootView: root)
+        let hosting = NSHostingView(rootView: root.environment(animationClock))
+        // The controller supplies the panel size and the container supplies the hosting view frame.
+        hosting.sizingOptions = []
         hosting.frame = container.bounds
         hosting.autoresizingMask = [.width, .height]
         container.addSubview(hosting)
@@ -258,6 +338,7 @@ final class NotchWindowController: ObservableObject {
     private func setExpanded(_ expanded: Bool) {
         guard isExpanded != expanded else { return }
         isExpanded = expanded
+        updateAnimationClock()
         if expanded {
             store.refreshNow()
         }

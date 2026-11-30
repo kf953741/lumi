@@ -18,39 +18,26 @@ struct LumiMascotView: View {
     private let tongueColor = Color(red: 0.961, green: 0.420, blue: 0.294)  // #F56B4B coral tongue
     private let scleraColor = Color(red: 0.996, green: 0.996, blue: 0.996)  // #FEFEFE
 
-    private var frameInterval: TimeInterval {
-        switch mood {
-        case .celebrating, .poked, .dizzy:
-            return 1.0 / 30.0
-        case .working, .error, .needsInput:
-            return isActiveSurface ? (1.0 / 30.0) : (1.0 / 8.0)
-        case .waitingUnread:
-            return isActiveSurface ? (1.0 / 24.0) : (1.0 / 6.0)
-        case .sleeping:
-            return isActiveSurface ? (1.0 / 12.0) : 1.0
-        }
-    }
-
     var body: some View {
         Group {
             if let fixedTime {
-                Canvas { ctx, canvasSize in
-                    drawEmber(in: &ctx, size: canvasSize, time: fixedTime)
-                }
-                .frame(width: size, height: size)
+                mascotCanvas(time: fixedTime)
             } else {
-                TimelineView(.animation(minimumInterval: frameInterval)) { timeline in
-                    let t = timeline.date.timeIntervalSinceReferenceDate
-                    Canvas { ctx, canvasSize in
-                        drawEmber(in: &ctx, size: canvasSize, time: t)
-                    }
-                    .frame(width: size, height: size)
+                AnimationFrames(rate: .mascot(for: mood, isActiveSurface: isActiveSurface)) { time in
+                    mascotCanvas(time: time)
                 }
             }
         }
+        .frame(width: size, height: size)
         .contentShape(Circle())
         .onTapGesture {
             onPoke?()
+        }
+    }
+
+    private func mascotCanvas(time: TimeInterval) -> some View {
+        Canvas { ctx, canvasSize in
+            drawEmber(in: &ctx, size: canvasSize, time: time)
         }
     }
 

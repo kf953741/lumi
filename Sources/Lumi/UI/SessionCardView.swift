@@ -2,6 +2,8 @@ import SwiftUI
 
 /// Lightweight isolated 1Hz elapsed timer leaf so running clocks never trigger parent view redraws.
 struct LiveElapsedText: View {
+    @Environment(AnimationFrameClock.self) private var animationClock: AnimationFrameClock?
+
     enum Style {
         case duration
         case mmss
@@ -11,10 +13,18 @@ struct LiveElapsedText: View {
     let style: Style
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1.0)) { context in
-            let elapsed = max(0, context.date.timeIntervalSince(since))
-            Text(style == .mmss ? ProjectNameHelper.formatMMSS(elapsed) : ProjectNameHelper.formatDuration(elapsed))
+        if animationClock?.isRunning == false {
+            elapsedText(at: .now)
+        } else {
+            TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                elapsedText(at: context.date)
+            }
         }
+    }
+
+    private func elapsedText(at date: Date) -> Text {
+        let elapsed = max(0, date.timeIntervalSince(since))
+        return Text(style == .mmss ? ProjectNameHelper.formatMMSS(elapsed) : ProjectNameHelper.formatDuration(elapsed))
     }
 }
 

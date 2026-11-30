@@ -155,7 +155,9 @@ final class MonitorStore: ObservableObject {
     private(set) var singleRunningSession: AgentSession? = nil
 
     // Mascot interactive state
-    @Published private(set) var celebratingUntil: Date = .distantPast
+    @Published private(set) var celebratingUntil: Date = .distantPast {
+        didSet { notifyCounts() }
+    }
     @Published private(set) var pokedUntil: Date = .distantPast
     @Published private(set) var dizzyUntil: Date = .distantPast
     private var recentPokeTimestamps: [Date] = []

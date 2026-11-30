@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Organic MacBook hardware-notch silhouette with true concave top bezel shoulders
@@ -381,16 +382,14 @@ struct NotchIslandView: View {
             } else if let solo = store.singleRunningSession {
                 // Single active task -> show isolated 1Hz tabular MM:SS elapsed timer directly!
                 HStack(spacing: 4) {
-                    TelemetryPulseBars(active: true, color: LumiPalette.emberGold, isActiveSurface: false)
-                    LiveElapsedText(since: solo.startedAt ?? solo.updatedAt, style: .mmss)
-                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                        .monospacedDigit()
-                        .foregroundColor(LumiPalette.warmPrimary.opacity(0.95))
+                    TelemetryPulseBars(active: true, color: LumiPalette.emberGold)
+                    NotchElapsedText(since: solo.startedAt ?? solo.updatedAt)
+                        .fixedSize()
                 }
             } else {
                 if store.totalRunningCount > 0 {
                     HStack(spacing: 3) {
-                        TelemetryPulseBars(active: true, color: LumiPalette.runningIvory, isActiveSurface: false)
+                        TelemetryPulseBars(active: true, color: LumiPalette.runningIvory)
                         Text("\(store.totalRunningCount)")
                             .font(.system(size: 11, weight: .bold, design: .rounded))
                             .monospacedDigit()
@@ -420,6 +419,38 @@ struct NotchIslandView: View {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Keep the 1 Hz timeline in its own SwiftUI graph so it does not schedule display
+/// updates for the collapsed notch's timer-driven canvases.
+struct NotchElapsedText: NSViewRepresentable {
+    @Environment(AnimationFrameClock.self) private var clock: AnimationFrameClock?
+    let since: Date
+
+    func makeNSView(context: Context) -> NSHostingView<Label> {
+        let host = NSHostingView(rootView: Label(since: since, clock: clock))
+        host.sizingOptions = .intrinsicContentSize
+        return host
+    }
+
+    func updateNSView(_ host: NSHostingView<Label>, context: Context) {
+        if host.rootView.since != since || host.rootView.clock !== clock {
+            host.rootView = Label(since: since, clock: clock)
+        }
+    }
+
+    struct Label: View {
+        let since: Date
+        let clock: AnimationFrameClock?
+
+        var body: some View {
+            LiveElapsedText(since: since, style: .mmss)
+                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                .monospacedDigit()
+                .foregroundColor(LumiPalette.warmPrimary.opacity(0.95))
+                .environment(clock)
         }
     }
 }

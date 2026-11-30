@@ -62,8 +62,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
             self?.registerGlobalHotKey(preset: preset) ?? false
         }
         store.onCountsChanged = { [weak self] running, unread, needsInput, _ in
-            self?.updateStatusItem(running: running, unread: unread, needsInput: needsInput)
-            self?.notchController.updateCollapsedGeometryIfNeeded()
+            guard let self else { return }
+            self.notchController.updateAnimationClock()
+            self.updateStatusItem(running: running, unread: unread, needsInput: needsInput)
+            self.notchController.updateCollapsedGeometryIfNeeded()
         }
         store.onCompletionMoment = { [weak self] in
             guard let self, self.store.displayMode == .notch else { return }
@@ -438,7 +440,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         floatingPanel.standardWindowButton(.miniaturizeButton)?.isHidden = true
         floatingPanel.standardWindowButton(.zoomButton)?.isHidden = true
 
-        // Keep contentView unmounted while hidden so SwiftUI TimelineViews never run off-screen.
+        // Mount the board only while shown so its animation clock can stop on removal.
         let restored = floatingPanel.setFrameUsingName("LumiFloatingBoardFrame")
         floatingPanel.setFrameAutosaveName("LumiFloatingBoardFrame")
         if !restored, let screen = NSScreen.main?.visibleFrame {

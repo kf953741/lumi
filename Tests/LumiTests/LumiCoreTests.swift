@@ -3,6 +3,140 @@ import XCTest
 @testable import Lumi
 
 final class LumiCoreTests: XCTestCase {
+    func testBoardAnimationCadenceForEveryMoodAndRunningState() {
+        let rates: [(mood: MascotMood, collapsed: Double, expanded: Double)] = [
+            (.celebrating, 30, 30),
+            (.poked, 30, 30),
+            (.dizzy, 30, 30),
+            (.working, 24, 30),
+            (.error, 24, 30),
+            (.needsInput, 24, 30),
+            (.waitingUnread, 12, 24),
+            (.sleeping, 2, 12)
+        ]
+        for (mood, collapsed, expanded) in rates {
+            for isExpanded in [false, true] {
+                for runningCount in [0, 1, 3] {
+                    let cadence = BoardAnimationCadence(
+                        mood: mood, isExpanded: isExpanded, runningCount: runningCount, needsInputCount: 0
+                    )
+                    let message = "\(mood), expanded: \(isExpanded), running: \(runningCount)"
+                    XCTAssertEqual(cadence.mascot.interval, 1.0 / (isExpanded ? expanded : collapsed), message)
+                    XCTAssertEqual(cadence.pulseBars?.interval, runningCount > 0 ? 1.0 / 24.0 : nil, message)
+                    XCTAssertEqual(cadence.spinner?.interval, isExpanded && runningCount > 0 ? 1.0 / 30.0 : nil, message)
+                }
+            }
+        }
+
+        let waitingForInput = BoardAnimationCadence(
+            mood: .needsInput, isExpanded: false, runningCount: 1, needsInputCount: 1
+        )
+        XCTAssertNil(waitingForInput.pulseBars)
+        XCTAssertEqual(waitingForInput.rates, [.hz24])
+        let expandedWaitingForInput = BoardAnimationCadence(
+            mood: .needsInput, isExpanded: true, runningCount: 0, needsInputCount: 1
+        )
+        XCTAssertEqual(expandedWaitingForInput.pulseBars, .hz24)
+        XCTAssertEqual(expandedWaitingForInput.rates, [.hz24, .hz30])
+    }
+
+    @MainActor
+    func testNotchAnimationClockPausesAndResumesAcrossVisibilityChanges() throws {
+        let clock = AnimationFrameClock()
+        var visibility = NotchAnimationVisibility()
+        var rates: Set<AnimationFrameRate> = [.hz24]
+        func updateClock() {
+            clock.update(rates: visibility.allowsAnimation ? rates : [])
+        }
+
+        updateClock()
+        XCTAssertNil(clock.timer)
+        visibility.isShown = true
+        visibility.isUnoccluded = true
+        updateClock()
+
+        let blockers: [(WritableKeyPath<NotchAnimationVisibility, Bool>, Bool)] = [
+            (\.isShown, false),
+            (\.isUnoccluded, false),
+            (\.isScreenAwake, false),
+            (\.isSessionActive, false),
+            (\.isScreenLocked, true)
+        ]
+        for (flag, blockedValue) in blockers {
+            let runningTimer = try XCTUnwrap(clock.timer)
+            XCTAssertEqual(runningTimer.timeInterval, 1.0 / 24.0, accuracy: 0.000_001)
+            visibility[keyPath: flag] = blockedValue
+            updateClock()
+            XCTAssertFalse(runningTimer.isValid)
+            XCTAssertFalse(clock.isRunning)
+            XCTAssertNil(clock.timer)
+            visibility[keyPath: flag] = !blockedValue
+            updateClock()
+            XCTAssertTrue(clock.isRunning)
+            XCTAssertTrue(clock.timer?.isValid == true)
+        }
+
+        visibility.isScreenAwake = false
+        visibility.isScreenLocked = true
+        updateClock()
+        rates = [.hz12]
+        visibility.isScreenAwake = true
+        updateClock()
+        XCTAssertNil(clock.timer)
+        visibility.isScreenLocked = false
+        updateClock()
+        let resumedTimer = try XCTUnwrap(clock.timer)
+        XCTAssertEqual(resumedTimer.timeInterval, 1.0 / 12.0, accuracy: 0.000_001)
+    }
+
+    @MainActor
+    func testNotchAnimationClockKeepsTimerWhenTheFrameRatesMatch() throws {
+        let clock = AnimationFrameClock()
+        let working = BoardAnimationCadence(mood: .working, isExpanded: false, runningCount: 1, needsInputCount: 0)
+        clock.update(rates: working.rates)
+        let firstTimer = try XCTUnwrap(clock.timer)
+
+        let moreWork = BoardAnimationCadence(mood: .working, isExpanded: false, runningCount: 3, needsInputCount: 0)
+        clock.update(rates: moreWork.rates)
+        let error = BoardAnimationCadence(mood: .error, isExpanded: false, runningCount: 0, needsInputCount: 0)
+        clock.update(rates: error.rates)
+        XCTAssertTrue(firstTimer.isValid)
+        XCTAssertTrue(clock.timer === firstTimer)
+
+        let celebrating = BoardAnimationCadence(mood: .celebrating, isExpanded: false, runningCount: 3, needsInputCount: 0)
+        clock.update(rates: celebrating.rates)
+        XCTAssertFalse(firstTimer.isValid)
+        let mixedTimer = try XCTUnwrap(clock.timer)
+        XCTAssertEqual(mixedTimer.timeInterval, 1.0 / 30.0, accuracy: 0.000_001)
+        clock.update(rates: celebrating.rates)
+        XCTAssertTrue(clock.timer === mixedTimer)
+    }
+
+    func testMixedAnimationScheduleKeeps24And30HzOnOneTimer() {
+        var schedule = AnimationFrameSchedule(rates: [.hz24, .hz30])
+        var next = 1.0 / 30.0
+        var pulseFrames = 0
+        var mascotFrames = 0
+        var sharedFirings = 0
+
+        for _ in 0..<48 {
+            var due: Set<AnimationFrameRate> = []
+            next = schedule.advance(to: next) { due.insert($0) }
+            if due.contains(.hz24) { pulseFrames += 1 }
+            if due.contains(.hz30) { mascotFrames += 1 }
+            if due.count == 2 { sharedFirings += 1 }
+        }
+        XCTAssertEqual(pulseFrames, 24)
+        XCTAssertEqual(mascotFrames, 30)
+        XCTAssertEqual(sharedFirings, 6)
+        XCTAssertEqual(next, 1.0 + 1.0 / 30.0, accuracy: 0.000_001)
+
+        var afterStall: [AnimationFrameRate] = []
+        _ = schedule.advance(to: 3.0) { afterStall.append($0) }
+        XCTAssertEqual(afterStall.count, 2)
+        XCTAssertEqual(Set(afterStall), [.hz24, .hz30])
+    }
+
     func testProjectNameDisambiguatesGenericLeafFolders() {
         XCTAssertEqual(ProjectNameHelper.projectName(from: "/Users/alice/work/google_sim/lib"), "google_sim/lib")
         XCTAssertEqual(ProjectNameHelper.projectName(from: "file:///Users/alice/Projects/%E7%AB%8B%E5%88%BB%E8%B5%B7%E5%BA%8A%E9%97%B9%E9%92%9F"), "立刻起床闹钟")

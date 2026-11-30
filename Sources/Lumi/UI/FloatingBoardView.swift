@@ -3,12 +3,22 @@ import SwiftUI
 
 struct FloatingBoardView: View {
     @ObservedObject var store: MonitorStore
+    @State private var animationClock = AnimationFrameClock()
     var onDockToNotch: () -> Void
     var onOpenSettings: () -> Void
     var onHide: () -> Void
 
     private var surface: BoardSurfaceTheme {
         store.floatingAppearance == .oatLight ? .oatLight : .charcoal
+    }
+
+    private var animationRates: Set<AnimationFrameRate> {
+        BoardAnimationCadence(
+            mood: store.mascotMood,
+            isExpanded: true,
+            runningCount: store.totalRunningCount,
+            needsInputCount: store.totalNeedsInputCount
+        ).rates
     }
 
     var body: some View {
@@ -47,5 +57,9 @@ struct FloatingBoardView: View {
         }
         .preferredColorScheme(surface.isLight ? .light : .dark)
         .frame(minWidth: 420, minHeight: 410)
+        .environment(animationClock)
+        .onAppear { animationClock.update(rates: animationRates) }
+        .onChange(of: animationRates) { _, rates in animationClock.update(rates: rates) }
+        .onDisappear { animationClock.update(rates: []) }
     }
 }
