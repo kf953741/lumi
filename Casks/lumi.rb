@@ -1,6 +1,6 @@
 cask "lumi" do
-  version "1.4.1"
-  sha256 "3da42518271028a5119417513ff05ea8ad2c2b9aa1d3b7755f6992a563c22b46"
+  version "1.5.0"
+  sha256 "fb34589496920c395a5bd2cd6c4502fa64e11fe0721b533fd490a82851dac4cc"
 
   url "https://github.com/kf953741/lumi/releases/download/v#{version}/Lumi-v#{version}-arm64.dmg"
   name "Lumi"
