@@ -263,6 +263,117 @@ final class LumiCoreTests: XCTestCase {
         XCTAssertEqual(done.durationSec ?? 0, 60.0, accuracy: 2.0)
     }
 
+    func testT3CodeScannerBreaksLatestRunTiesByRequestedAtThenRunId() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("lumi-t3-latest-run-\(UUID().uuidString)")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let dbPath = dir.appendingPathComponent("statev2.sqlite").path
+        var rawDB: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(dbPath, &rawDB), SQLITE_OK)
+
+        let now = Date(timeIntervalSince1970: 1_770_000_000)
+        let recent = now.addingTimeInterval(-10)
+        let iso = ISO8601DateFormatter()
+        let olderAt = iso.string(from: now.addingTimeInterval(-90))
+        let recentAt = iso.string(from: recent)
+        let nowAt = iso.string(from: now)
+        let sql = """
+        CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT, workspace_root TEXT);
+        CREATE TABLE orchestration_v2_projection_threads (
+            thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, default_provider TEXT,
+            created_at TEXT, updated_at TEXT, archived_at TEXT, deleted_at TEXT, payload_json TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_runs (
+            run_id TEXT PRIMARY KEY, thread_id TEXT, ordinal INTEGER, provider TEXT,
+            status TEXT, requested_at TEXT, completed_at TEXT, payload_json TEXT
+        );
+        INSERT INTO orchestration_v2_projection_threads VALUES
+            ('thread-1', 'p1', 'Latest run test', 'codex', '\(olderAt)', '\(nowAt)', NULL, NULL, '{}');
+        INSERT INTO orchestration_v2_projection_runs VALUES
+            ('run-z-tied', 'thread-1', 1, 'codex', 'completed', '\(recentAt)', '\(nowAt)', '{}'),
+            ('run-a-older', 'thread-1', 1, 'codex', 'completed', '\(olderAt)', '\(recentAt)', '{}'),
+            ('run-b-latest', 'thread-1', 1, 'codex', 'running', '\(recentAt)', NULL, '{}');
+        """
+        XCTAssertEqual(sqlite3_exec(rawDB, sql, nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_close(rawDB), SQLITE_OK)
+
+        let scanner = T3CodeScanner(
+            v2DbPath: dbPath,
+            v1DbPath: dir.appendingPathComponent("none.sqlite").path,
+            isT3RunningCheck: { true }
+        )
+        let sessions = scanner.scan(now: now)
+        XCTAssertEqual(sessions.count, 1)
+        let session = try XCTUnwrap(sessions.first)
+        XCTAssertEqual(session.rawId, "thread-1")
+        XCTAssertEqual(session.status, .running)
+        XCTAssertEqual(session.startedAt, recent)
+        XCTAssertNil(session.completedAt)
+    }
+
+    func testT3CodeScannerJsonExtractToleratesMalformedAndWrongTypedPayloads() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("lumi-t3-malformed-json-\(UUID().uuidString)")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let dbPath = dir.appendingPathComponent("statev2.sqlite").path
+        var rawDB: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(dbPath, &rawDB), SQLITE_OK)
+
+        let now = Date(timeIntervalSince1970: 1_770_000_000)
+        let iso = ISO8601DateFormatter()
+        let ts = iso.string(from: now.addingTimeInterval(-30))
+        let sql = """
+        CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT, workspace_root TEXT);
+        CREATE TABLE orchestration_v2_projection_threads (
+            thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, default_provider TEXT,
+            created_at TEXT, updated_at TEXT, archived_at TEXT, deleted_at TEXT, payload_json TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_runs (
+            run_id TEXT PRIMARY KEY, thread_id TEXT, ordinal INTEGER, provider TEXT,
+            status TEXT, requested_at TEXT, completed_at TEXT, payload_json TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_provider_threads (
+            provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, provider TEXT, payload_json TEXT
+        );
+        CREATE TABLE provider_session_runtime (
+            thread_id TEXT PRIMARY KEY, provider_name TEXT, status TEXT, resume_cursor_json TEXT
+        );
+        INSERT INTO projection_projects VALUES ('p1', 'proj', '/tmp/proj');
+        INSERT INTO orchestration_v2_projection_threads VALUES
+            ('th-bad', 'p1', 'Malformed JSON thread', 'codex', '\(ts)', '\(ts)', NULL, NULL, '{not valid json'),
+            ('th-typed', 'p1', 'Wrong-typed JSON thread', 'codex', '\(ts)', '\(ts)', NULL, NULL,
+             '{"worktreePath":12345,"lineage":{"sideChat":"true","parentThreadId":null}}');
+        INSERT INTO orchestration_v2_projection_runs VALUES
+            ('run-bad', 'th-bad', 1, 'codex', 'running', '\(ts)', NULL, ''),
+            ('run-typed', 'th-typed', 1, 'codex', 'completed', '\(ts)', '\(ts)', '{"providerThreadId":999}');
+        INSERT INTO orchestration_v2_projection_provider_threads VALUES
+            ('pt-bad', 'th-bad', 'codex', 'corrupt'),
+            ('pt-typed', 'th-typed', 'codex', '{"nativeThreadRef":{"nativeId":42,"driver":"codex"}}');
+        INSERT INTO provider_session_runtime VALUES
+            ('th-bad', 'codex', 'idle', '{broken');
+        """
+        XCTAssertEqual(sqlite3_exec(rawDB, sql, nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_close(rawDB), SQLITE_OK)
+
+        let scanner = T3CodeScanner(
+            v2DbPath: dbPath,
+            v1DbPath: dir.appendingPathComponent("none.sqlite").path,
+            isT3RunningCheck: { true }
+        )
+        let res = scanner.scanDetailed(now: now)
+        XCTAssertFalse(res.deferAllCompletions)
+        let byId = Dictionary(uniqueKeysWithValues: res.sessions.map { ($0.rawId, $0) })
+        XCTAssertEqual(byId["th-bad"]?.status, .running)
+        XCTAssertEqual(byId["th-typed"]?.status, .done)
+        XCTAssertEqual(byId["th-typed"]?.cwd, "/tmp/proj")
+        XCTAssertEqual(byId["th-typed"]?.title, "Wrong-typed JSON thread")
+        XCTAssertTrue(res.ownedNativeSessionIds.isEmpty)
+    }
+
     func testT3CodeDeduplicatesUnderlyingCodexAndAntigravitySessions() throws {
         let fm = FileManager.default
         let dir = fm.temporaryDirectory.appendingPathComponent("lumi-t3-dedupe-\(UUID().uuidString)")
@@ -1109,6 +1220,16 @@ final class LumiCoreTests: XCTestCase {
         store.applyScanned([failed], now: t0.addingTimeInterval(18))
         XCTAssertEqual(store.totalUnreadCount, 1)
         XCTAssertEqual(store.mascotMood, .error)
+    }
+
+    func testExtraAgentsUsesPreloadedHookSnapshotWithoutLoadingLiveHooks() {
+        let scanner = ExtraAgentsScanner(loadHooksByAgent: {
+            XCTFail("A supplied hook snapshot should skip loading live hooks.")
+            return [:]
+        })
+
+        XCTAssertTrue(scanner.scan(preloadedHooksByAgent: [:]).isEmpty)
+        XCTAssertTrue(scanner.scan(preloadedHooksByAgent: ["cursor": [:]]).isEmpty)
     }
 
     func testExtraAgentsSkipsIdleHooksAndUpdateCheckerRejectsInvalidTag() {

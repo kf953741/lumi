@@ -197,6 +197,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     private func setupStatusBar() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         guard let btn = statusItem.button else { return }
+        btn.image = menuBarEmberIcon
+        btn.imagePosition = .imageOnly
+        btn.title = ""
         btn.target = self
         btn.action = #selector(statusItemClicked(_:))
         btn.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -289,15 +292,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
 
     private func updateStatusItem(running: Int, unread: Int, needsInput: Int) {
         guard let btn = statusItem?.button else { return }
-        btn.image = menuBarEmberIcon
-        btn.imagePosition = .imageOnly
-        btn.title = ""
-        btn.toolTip = store.l10n.statusTooltip(
+        let nextTooltip = store.l10n.statusTooltip(
             running: running,
             unread: unread,
             needsInput: needsInput,
             dndRemaining: store.dndRemainingText
         )
+        if btn.toolTip != nextTooltip {
+            btn.toolTip = nextTooltip
+        }
     }
 
     @objc private func statusItemClicked(_ sender: NSStatusBarButton) {

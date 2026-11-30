@@ -23,11 +23,11 @@ struct LumiMascotView: View {
         case .celebrating, .poked, .dizzy:
             return 1.0 / 30.0
         case .working, .error, .needsInput:
-            return isActiveSurface ? (1.0 / 30.0) : (1.0 / 24.0)
+            return isActiveSurface ? (1.0 / 30.0) : (1.0 / 8.0)
         case .waitingUnread:
-            return isActiveSurface ? (1.0 / 24.0) : (1.0 / 12.0)
+            return isActiveSurface ? (1.0 / 24.0) : (1.0 / 6.0)
         case .sleeping:
-            return isActiveSurface ? (1.0 / 12.0) : (1.0 / 2.0)
+            return isActiveSurface ? (1.0 / 12.0) : 1.0
         }
     }
 

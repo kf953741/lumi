@@ -7,14 +7,22 @@ final class ExtraAgentsScanner: @unchecked Sendable {
         ("gemini", .gemini),
         ("opencode", .opencode)
     ]
+    private let loadHooksByAgent: @Sendable () -> [String: [String: LiveHookRecord]]
+
+    init(loadHooksByAgent: @escaping @Sendable () -> [String: [String: LiveHookRecord]] = {
+        LiveHookRecord.loadAllGrouped()
+    }) {
+        self.loadHooksByAgent = loadHooksByAgent
+    }
 
     func scan(lookbackHours: Double = 24, preloadedHooksByAgent: [String: [String: LiveHookRecord]]? = nil) -> [AgentSession] {
         let now = Date()
         let cutoff = now.addingTimeInterval(-lookbackHours * 3600)
+        let hooksByAgent = preloadedHooksByAgent ?? loadHooksByAgent()
         var results: [AgentSession] = []
 
         for (agentKey, kind) in supportedAgents {
-            let records = preloadedHooksByAgent?[agentKey] ?? LiveHookRecord.loadAll(forAgent: agentKey)
+            let records = hooksByAgent[agentKey] ?? [:]
             for (sid, hook) in records {
                 guard hook.updatedAt >= cutoff else { continue }
                 let path = hook.workspacePaths.first ?? hook.cwd

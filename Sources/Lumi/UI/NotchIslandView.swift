@@ -381,7 +381,7 @@ struct NotchIslandView: View {
             } else if let solo = store.singleRunningSession {
                 // Single active task -> show isolated 1Hz tabular MM:SS elapsed timer directly!
                 HStack(spacing: 4) {
-                    TelemetryPulseBars(active: true, color: LumiPalette.emberGold)
+                    TelemetryPulseBars(active: true, color: LumiPalette.emberGold, isActiveSurface: false)
                     LiveElapsedText(since: solo.startedAt ?? solo.updatedAt, style: .mmss)
                         .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                         .monospacedDigit()
@@ -390,7 +390,7 @@ struct NotchIslandView: View {
             } else {
                 if store.totalRunningCount > 0 {
                     HStack(spacing: 3) {
-                        TelemetryPulseBars(active: true, color: LumiPalette.runningIvory)
+                        TelemetryPulseBars(active: true, color: LumiPalette.runningIvory, isActiveSurface: false)
                         Text("\(store.totalRunningCount)")
                             .font(.system(size: 11, weight: .bold, design: .rounded))
                             .monospacedDigit()

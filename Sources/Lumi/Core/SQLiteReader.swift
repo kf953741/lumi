@@ -129,6 +129,14 @@ final class SQLiteReader {
         return String(cString: cStr)
     }
 
+    /// Returns column text strictly when SQLite's storage class is `SQLITE_TEXT`
+    /// (returns `""` for NULL, numeric, or blob values — matching Swift's `as? String ?? ""` on JSON objects).
+    static func textOnly(_ stmt: OpaquePointer, _ col: Int32) -> String {
+        guard sqlite3_column_type(stmt, col) == SQLITE_TEXT,
+              let cStr = sqlite3_column_text(stmt, col) else { return "" }
+        return String(cString: cStr)
+    }
+
     static func int(_ stmt: OpaquePointer, _ col: Int32) -> Int {
         Int(sqlite3_column_int64(stmt, col))
     }

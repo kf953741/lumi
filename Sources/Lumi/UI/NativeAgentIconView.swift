@@ -476,6 +476,7 @@ struct KnockoutRunningSpinner: View {
 struct TelemetryPulseBars: View {
     var active: Bool
     var color: Color = LumiPalette.runningIvory
+    var isActiveSurface: Bool = true
     var fixedTime: TimeInterval? = nil
 
     var body: some View {
@@ -485,7 +486,8 @@ struct TelemetryPulseBars: View {
             } else if let fixedTime {
                 barsView(time: fixedTime)
             } else {
-                TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { timeline in
+                let frameInterval = isActiveSurface ? (1.0 / 24.0) : (1.0 / 8.0)
+                TimelineView(.animation(minimumInterval: frameInterval)) { timeline in
                     barsView(time: timeline.date.timeIntervalSinceReferenceDate)
                 }
             }

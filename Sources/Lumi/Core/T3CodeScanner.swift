@@ -948,18 +948,34 @@ final class T3CodeScanner: @unchecked Sendable {
             }
         }
 
-        // 2. Latest run per thread
+        // 2. Find the latest run ID per thread and extract only needed scalar JSON fields inside SQLite.
         var latestRuns: [String: V2Run] = [:]
         let runsOk = reader.query("""
-            SELECT run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json
-            FROM orchestration_v2_projection_runs
-            ORDER BY thread_id ASC, ordinal DESC, requested_at DESC;
+            SELECT run_id, thread_id, ordinal, provider, status, requested_at, completed_at,
+                   json_extract(pj, '$.providerThreadId'),
+                   json_extract(pj, '$.providerInstanceId')
+            FROM (
+                SELECT run.run_id, run.thread_id, run.ordinal, run.provider, run.status,
+                       run.requested_at, run.completed_at,
+                       CASE WHEN json_valid(run.payload_json) THEN run.payload_json END AS pj
+                FROM (
+                    SELECT DISTINCT thread_id
+                    FROM orchestration_v2_projection_runs
+                    WHERE thread_id <> ''
+                ) AS threads
+                JOIN orchestration_v2_projection_runs AS run ON run.run_id = (
+                    SELECT candidate.run_id
+                    FROM orchestration_v2_projection_runs AS candidate
+                    WHERE candidate.thread_id = threads.thread_id
+                    ORDER BY candidate.ordinal DESC, candidate.requested_at DESC, candidate.run_id ASC
+                    LIMIT 1
+                )
+            );
             """) { stmt in
             let tid = SQLiteReader.string(stmt, 1)
-            guard !tid.isEmpty, latestRuns[tid] == nil else { return }
-            let runPayload = Self.parseJSONObject(SQLiteReader.string(stmt, 7))
-            let ptid = (runPayload["providerThreadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let piid = (runPayload["providerInstanceId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !tid.isEmpty else { return }
+            let ptid = SQLiteReader.textOnly(stmt, 7).trimmingCharacters(in: .whitespacesAndNewlines)
+            let piid = SQLiteReader.textOnly(stmt, 8).trimmingCharacters(in: .whitespacesAndNewlines)
             latestRuns[tid] = V2Run(
                 runId: SQLiteReader.string(stmt, 0),
                 threadId: tid,
@@ -968,8 +984,8 @@ final class T3CodeScanner: @unchecked Sendable {
                 status: SQLiteReader.string(stmt, 4).lowercased(),
                 requestedAt: Self.parseISO(SQLiteReader.string(stmt, 5)),
                 completedAt: Self.parseISO(SQLiteReader.string(stmt, 6)),
-                providerThreadId: (ptid?.isEmpty == false) ? ptid : nil,
-                providerInstanceId: (piid?.isEmpty == false) ? piid : nil
+                providerThreadId: ptid.isEmpty ? nil : ptid,
+                providerInstanceId: piid.isEmpty ? nil : piid
             )
         }
         guard runsOk else { return nil }
@@ -1105,19 +1121,36 @@ final class T3CodeScanner: @unchecked Sendable {
         var threadsById: [String: V2Thread] = [:]
         var threadOrder: [String] = []
 
+        func threadSelectSQL(whereClause: String, suffix: String = "") -> String {
+            """
+            SELECT thread_id, project_id, title, default_provider, created_at, updated_at,
+                   json_extract(pj, '$.worktreePath'),
+                   json_extract(pj, '$.lineage.parentThreadId'),
+                   json_extract(pj, '$.lineage.rootThreadId'),
+                   json_extract(pj, '$.lineage.relationshipToParent'),
+                   CASE WHEN json_extract(pj, '$.lineage.sideChat') = 1 THEN 1 ELSE 0 END,
+                   json_extract(pj, '$.activeProviderThreadId'),
+                   json_extract(pj, '$.providerInstanceId')
+            FROM (
+                SELECT thread_id, project_id, title, default_provider, created_at, updated_at,
+                       CASE WHEN json_valid(payload_json) THEN payload_json END AS pj
+                FROM orchestration_v2_projection_threads
+                WHERE \(whereClause)
+                \(suffix)
+            );
+            """
+        }
+
         func appendThreadRow(_ stmt: OpaquePointer) {
             let tid = SQLiteReader.string(stmt, 0)
             guard !tid.isEmpty, threadsById[tid] == nil else { return }
-            let payloadStr = SQLiteReader.string(stmt, 6)
-            let payload = Self.parseJSONObject(payloadStr)
-            let worktree = payload["worktreePath"] as? String ?? ""
-            let lineage = payload["lineage"] as? [String: Any]
-            let parentTid = (lineage?["parentThreadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let rootTid = (lineage?["rootThreadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let relRaw = (lineage?["relationshipToParent"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let isSideChat = (lineage?["sideChat"] as? Bool) == true
-            let activePt = (payload["activeProviderThreadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let provInst = (payload["providerInstanceId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let worktree = SQLiteReader.textOnly(stmt, 6)
+            let parentTid = SQLiteReader.textOnly(stmt, 7).trimmingCharacters(in: .whitespacesAndNewlines)
+            let rootTid = SQLiteReader.textOnly(stmt, 8).trimmingCharacters(in: .whitespacesAndNewlines)
+            let relRaw = SQLiteReader.textOnly(stmt, 9).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let isSideChat = SQLiteReader.int(stmt, 10) != 0
+            let activePt = SQLiteReader.textOnly(stmt, 11).trimmingCharacters(in: .whitespacesAndNewlines)
+            let provInst = SQLiteReader.textOnly(stmt, 12).trimmingCharacters(in: .whitespacesAndNewlines)
 
             let createdAt = Self.parseISO(SQLiteReader.string(stmt, 4)) ?? .distantPast
             let updatedAt = Self.parseISO(SQLiteReader.string(stmt, 5)) ?? createdAt
@@ -1129,24 +1162,24 @@ final class T3CodeScanner: @unchecked Sendable {
                 createdAt: createdAt,
                 updatedAt: updatedAt,
                 worktreePath: worktree,
-                parentThreadId: (parentTid?.isEmpty == false) ? parentTid : nil,
-                rootThreadId: (rootTid?.isEmpty == false) ? rootTid : nil,
-                relationshipToParent: (relRaw?.isEmpty == false) ? relRaw : nil,
+                parentThreadId: parentTid.isEmpty ? nil : parentTid,
+                rootThreadId: rootTid.isEmpty ? nil : rootTid,
+                relationshipToParent: relRaw.isEmpty ? nil : relRaw,
                 isSideChat: isSideChat,
-                activeProviderThreadId: (activePt?.isEmpty == false) ? activePt : nil,
-                providerInstanceId: (provInst?.isEmpty == false) ? provInst : nil
+                activeProviderThreadId: activePt.isEmpty ? nil : activePt,
+                providerInstanceId: provInst.isEmpty ? nil : provInst
             )
             threadsById[tid] = thread
             threadOrder.append(tid)
         }
 
-        let threadsOk = reader.query("""
-            SELECT thread_id, project_id, title, default_provider, created_at, updated_at, payload_json
-            FROM orchestration_v2_projection_threads
-            WHERE deleted_at IS NULL AND archived_at IS NULL
-            ORDER BY updated_at DESC
-            LIMIT 100;
-            """, rowHandler: appendThreadRow)
+        let threadsOk = reader.query(
+            threadSelectSQL(
+                whereClause: "deleted_at IS NULL AND archived_at IS NULL",
+                suffix: "ORDER BY updated_at DESC LIMIT 100"
+            ),
+            rowHandler: appendThreadRow
+        )
         guard threadsOk else { return nil }
 
         // Ensure every active/waiting/blocking thread (from latestRuns, runtime, P0-A/B/C) is included beyond LIMIT 100
@@ -1171,12 +1204,10 @@ final class T3CodeScanner: @unchecked Sendable {
         func fetchMissingThreads(_ ids: Set<String>) -> Bool {
             guard !ids.isEmpty else { return true }
             let inClause = ids.map { Self.sqlLiteral($0) }.joined(separator: ",")
-            return reader.query("""
-                SELECT thread_id, project_id, title, default_provider, created_at, updated_at, payload_json
-                FROM orchestration_v2_projection_threads
-                WHERE deleted_at IS NULL AND archived_at IS NULL
-                  AND thread_id IN (\(inClause));
-                """, rowHandler: appendThreadRow)
+            return reader.query(
+                threadSelectSQL(whereClause: "deleted_at IS NULL AND archived_at IS NULL AND thread_id IN (\(inClause))"),
+                rowHandler: appendThreadRow
+            )
         }
         guard fetchMissingThreads(missingThreadIds) else { return nil }
 
@@ -1623,21 +1654,26 @@ final class T3CodeScanner: @unchecked Sendable {
         if !ownedThreadIds.isEmpty {
             let inClause = ownedThreadIds.map { Self.sqlLiteral($0) }.joined(separator: ",")
             let ptMapOk = reader.query("""
-                SELECT thread_id, provider_thread_id, provider, payload_json
-                FROM orchestration_v2_projection_provider_threads
-                WHERE thread_id IN (\(inClause));
+                SELECT thread_id, provider_thread_id, provider,
+                       json_extract(pj, '$.providerInstanceId'),
+                       json_extract(pj, '$.nativeThreadRef.nativeId'),
+                       json_extract(pj, '$.nativeThreadRef.driver')
+                FROM (
+                    SELECT thread_id, provider_thread_id, provider,
+                           CASE WHEN json_valid(payload_json) THEN payload_json END AS pj
+                    FROM orchestration_v2_projection_provider_threads
+                    WHERE thread_id IN (\(inClause))
+                );
                 """) { stmt in
                 let tid = SQLiteReader.string(stmt, 0)
                 guard !tid.isEmpty, ownedThreadIds.contains(tid) else { return }
                 let ptid = SQLiteReader.string(stmt, 1)
                 let colProvider = SQLiteReader.string(stmt, 2)
-                let payload = Self.parseJSONObject(SQLiteReader.string(stmt, 3))
-                let piid = (payload["providerInstanceId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if let ref = payload["nativeThreadRef"] as? [String: Any],
-                   let nativeId = ref["nativeId"] as? String,
-                   !nativeId.isEmpty,
-                   !nativeId.hasPrefix("pending:") {
-                    let rawDriver = (ref["driver"] as? String) ?? colProvider
+                let piid = SQLiteReader.textOnly(stmt, 3).trimmingCharacters(in: .whitespacesAndNewlines)
+                let nativeId = SQLiteReader.textOnly(stmt, 4)
+                if !nativeId.isEmpty, !nativeId.hasPrefix("pending:") {
+                    let refDriver = SQLiteReader.textOnly(stmt, 5)
+                    let rawDriver = refDriver.isEmpty ? colProvider : refDriver
                     if let key = Self.normalizeProviderKey(rawDriver) {
                         ownedNativeIds.insert("\(key):\(nativeId)")
                         threadsWithNativeRef.insert(tid)
@@ -1658,16 +1694,22 @@ final class T3CodeScanner: @unchecked Sendable {
             if reader.hasColumn("resume_cursor_json", in: "provider_session_runtime")
                 && reader.hasColumn("provider_name", in: "provider_session_runtime") {
                 let rtMapOk = reader.query("""
-                    SELECT thread_id, provider_name, resume_cursor_json
-                    FROM provider_session_runtime
-                    WHERE thread_id IN (\(inClause));
+                    SELECT thread_id, provider_name,
+                           json_extract(cj, '$.threadId'),
+                           json_extract(cj, '$.sessionId')
+                    FROM (
+                        SELECT thread_id, provider_name,
+                               CASE WHEN json_valid(resume_cursor_json) THEN resume_cursor_json END AS cj
+                        FROM provider_session_runtime
+                        WHERE thread_id IN (\(inClause))
+                    );
                     """) { stmt in
                     let tid = SQLiteReader.string(stmt, 0)
                     guard !tid.isEmpty, ownedThreadIds.contains(tid) else { return }
                     let rawProvider = SQLiteReader.string(stmt, 1)
-                    let cursor = Self.parseJSONObject(SQLiteReader.string(stmt, 2))
-                    if let nativeId = (cursor["threadId"] as? String) ?? (cursor["sessionId"] as? String),
-                       !nativeId.isEmpty,
+                    let cursorThreadId = SQLiteReader.textOnly(stmt, 2)
+                    let nativeId = !cursorThreadId.isEmpty ? cursorThreadId : SQLiteReader.textOnly(stmt, 3)
+                    if !nativeId.isEmpty,
                        !nativeId.hasPrefix("pending:"),
                        let key = Self.normalizeProviderKey(rawProvider) {
                         ownedNativeIds.insert("\(key):\(nativeId)")
